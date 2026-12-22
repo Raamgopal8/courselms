@@ -1,0 +1,98 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: courselms-redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+
+  # Scaled Macroservice Backend Instance 1
+  backend-1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: courselms-backend-1
+    env_file:
+      - .env
+    environment:
+      - PORT=8081
+      - ENV=production
+      - REDIS_ADDR=redis:6379
+      - LOGIN_QUEUE_WORKERS=10
+      - MAX_FAILED_LOGIN_ATTEMPTS=3
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # Scaled Macroservice Backend Instance 2
+  backend-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: courselms-backend-2
+    env_file:
+      - .env
+    environment:
+      - PORT=8081
+      - ENV=production
+      - REDIS_ADDR=redis:6379
+      - LOGIN_QUEUE_WORKERS=10
+      - MAX_FAILED_LOGIN_ATTEMPTS=3
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # Scaled Macroservice Backend Instance 3
+  backend-3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: courselms-backend-3
+    env_file:
+      - .env
+    environment:
+      - PORT=8081
+      - ENV=production
+      - REDIS_ADDR=redis:6379
+      - LOGIN_QUEUE_WORKERS=10
+      - MAX_FAILED_LOGIN_ATTEMPTS=3
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  # Go Load Balancer Entry Point (Round-Robin / Least-Conn)
+  loadbalancer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: courselms-loadbalancer
+    command: ["/app/loadbalancer"]
+    ports:
+      - "8080:8080"
+    environment:
+      - LB_PORT=8080
+      - BACKEND_TARGETS=http://backend-1:8081,http://backend-2:8081,http://backend-3:8081
+      - LB_STRATEGY=round-robin
+    depends_on:
+      - backend-1
+      - backend-2
+      - backend-3
+    restart: unless-stopped
+
+  # Nginx Traffic Router & Rate-Limiting Gateway (Render-ready container)
+  traffic-router:
+    build:
+      context: .
+      dockerfile: Dockerfile.router
+    container_name: courselms-traffic-router
+    ports:
+      - "8088:8080"
+    environment:
+      - PORT=8080
+      - BACKEND_PRIMARY_HOST=backend-1:8081
+      - BACKEND_SECONDARY_HOST=backend-2:8081
+    depends_on:
+      - backend-1
+      - backend-2
+    restart: unless-stopped

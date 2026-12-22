@@ -1,0 +1,117 @@
+# Render Blueprint for Fledge LMS Backend Cluster (Traffic Router + Load Balancer + Replicas + Redis)
+services:
+  # 1. Public Traffic Router & Least-Connections Load Balancer (Nginx)
+  - type: web
+    name: fledge-traffic-router
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./backend/Dockerfile.router
+    dockerContext: ./backend
+    healthCheckPath: /router/health
+    envVars:
+      - key: BACKEND_PRIMARY_HOST
+        fromService:
+          type: pserv
+          name: fledge-backend-1
+          property: hostport
+      - key: BACKEND_SECONDARY_HOST
+        fromService:
+          type: pserv
+          name: fledge-backend-2
+          property: hostport
+
+  # 2. Backend Macroservice Replica 1
+  - type: pserv
+    name: fledge-backend-1
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8081"
+      - key: ENV
+        value: production
+      - key: LOGIN_QUEUE_WORKERS
+        value: "10"
+      - key: MAX_FAILED_LOGIN_ATTEMPTS
+        value: "3"
+      - key: REDIS_ADDR
+        fromService:
+          type: keyvalue
+          name: fledge-redis
+          property: hostport
+      - key: JWT_SECRET
+        sync: false
+      - key: MONGODB_URL
+        sync: false
+      - key: MONGODB_DB
+        value: courselms
+      - key: MONGODB_URL_COURSEDATA
+        sync: false
+      - key: MONGODB_URL_PROGRESS
+        sync: false
+      - key: MONGODB_URL_MATERIALS
+        sync: false
+      - key: MONGODB_DB_PRACTICE
+        sync: false
+      - key: MONGODB_URL_LEADER
+        sync: false
+      - key: MONGODB_URL_NOTES
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
+
+  # 3. Backend Macroservice Replica 2
+  - type: pserv
+    name: fledge-backend-2
+    runtime: docker
+    plan: starter
+    region: oregon
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8081"
+      - key: ENV
+        value: production
+      - key: LOGIN_QUEUE_WORKERS
+        value: "10"
+      - key: MAX_FAILED_LOGIN_ATTEMPTS
+        value: "3"
+      - key: REDIS_ADDR
+        fromService:
+          type: keyvalue
+          name: fledge-redis
+          property: hostport
+      - key: JWT_SECRET
+        sync: false
+      - key: MONGODB_URL
+        sync: false
+      - key: MONGODB_DB
+        value: courselms
+      - key: MONGODB_URL_COURSEDATA
+        sync: false
+      - key: MONGODB_URL_PROGRESS
+        sync: false
+      - key: MONGODB_URL_MATERIALS
+        sync: false
+      - key: MONGODB_DB_PRACTICE
+        sync: false
+      - key: MONGODB_URL_LEADER
+        sync: false
+      - key: MONGODB_URL_NOTES
+        sync: false
+      - key: SUPABASE_DB_URL
+        sync: false
+
+  # 4. Managed Redis / Key-Value Store
+  - type: keyvalue
+    name: fledge-redis
+    plan: free
+    region: oregon
+    ipAllowList: []

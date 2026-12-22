@@ -1,0 +1,17 @@
+# Nginx Traffic Router & Least-Connections Load Balancer for Render / Docker
+FROM nginx:1.27-alpine
+
+RUN apk --no-cache add gettext wget
+
+COPY nginx.render.conf.template /etc/nginx/templates/default.conf.template
+
+ENV PORT=8080
+ENV BACKEND_PRIMARY_HOST=backend-1:8081
+ENV BACKEND_SECONDARY_HOST=backend-2:8081
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/router/health" || exit 1
+
+CMD ["/bin/sh", "-c", "envsubst '${PORT} ${BACKEND_PRIMARY_HOST} ${BACKEND_SECONDARY_HOST}' < /etc/nginx/templates/default.conf.template > /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'"]
