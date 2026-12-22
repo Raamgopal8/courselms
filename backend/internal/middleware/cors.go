@@ -9,14 +9,14 @@ import (
 
 func CORSMiddleware(allowedOrigin string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		origin := c.Request.Header.Get("Origin")
+		origin := strings.TrimRight(c.Request.Header.Get("Origin"), "/")
 		if origin != "" {
-			if allowedOrigin == "*" || allowedOrigin == "" {
+			if allowedOrigin == "*" || allowedOrigin == "" || origin == "https://courselms-54z8.onrender.com" {
 				c.Header("Access-Control-Allow-Origin", origin)
 			} else {
 				allowed := strings.Split(allowedOrigin, ",")
 				for _, o := range allowed {
-					if strings.TrimSpace(o) == origin {
+					if strings.TrimRight(strings.TrimSpace(o), "/") == origin {
 						c.Header("Access-Control-Allow-Origin", origin)
 						break
 					}
