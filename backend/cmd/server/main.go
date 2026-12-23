@@ -67,7 +67,7 @@ func main() {
 	)
 
 	// 4. Handlers
-	authHandler := handlers.NewAuthHandler(loginQueue, storage, auditService)
+	authHandler := handlers.NewAuthHandler(loginQueue, storage, auditService, cfg)
 	auditHandler := handlers.NewAuditHandler(auditService)
 	resourceHandler := handlers.NewResourceHandler(storage)
 	courseHandler := handlers.NewCourseHandler(storage, cfg.JWTSecret)
@@ -110,6 +110,8 @@ func main() {
 		{
 			// Public concurrency-queued authentication
 			auth.POST("/login", authHandler.Login)
+			auth.POST("/forgot-password", authHandler.ForgotPassword)
+			auth.POST("/reset-password", authHandler.ResetPassword)
 			auth.GET("/queue-status", authHandler.GetQueueStatus)
 
 			// Protected user routes

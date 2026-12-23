@@ -2,12 +2,17 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"log"
+	"math/big"
 	"net/http"
+	"net/smtp"
 	"strings"
 	"time"
 
 	"courselms/backend/internal/audit"
+	"courselms/backend/internal/config"
 	"courselms/backend/internal/database"
 	"courselms/backend/internal/models"
 	"courselms/backend/internal/queue"
@@ -23,13 +28,15 @@ type AuthHandler struct {
 	queue        *queue.LoginQueue
 	storage      *database.Storage
 	auditService *audit.AuditService
+	cfg          *config.Config
 }
 
-func NewAuthHandler(loginQueue *queue.LoginQueue, storage *database.Storage, auditService *audit.AuditService) *AuthHandler {
+func NewAuthHandler(loginQueue *queue.LoginQueue, storage *database.Storage, auditService *audit.AuditService, cfg *config.Config) *AuthHandler {
 	return &AuthHandler{
 		queue:        loginQueue,
 		storage:      storage,
 		auditService: auditService,
+		cfg:          cfg,
 	}
 }
 
@@ -513,5 +520,234 @@ func (h *AuthHandler) ToggleUserAccountLock(c *gin.Context) {
 		"email":     user.Email,
 		"is_locked": lock,
 		"status":    updateFields["status"],
+	})
+}
+
+const passwordResetsColl = "password_resets"
+
+type passwordResetDoc struct {
+	ID        primitive.ObjectID `bson:"_id,omitempty"`
+	Email     string             `bson:"email"`
+	Code      string             `bson:"code"`
+	Used      bool               `bson:"used"`
+	ExpiresAt time.Time          `bson:"expires_at"`
+	CreatedAt time.Time          `bson:"created_at"`
+}
+
+func generateSixDigitCode() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(900000))
+	if err != nil {
+		return "482913"
+	}
+	return fmt.Sprintf("%06d", n.Int64()+100000)
+}
+
+func (h *AuthHandler) sendResetEmail(toEmail, code string) bool {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.SMTPHost) == "" {
+		log.Printf("[ForgotPassword] SMTP_HOST not configured; reset code for %s is %s", toEmail, code)
+		return false
+	}
+	from := strings.TrimSpace(h.cfg.SMTPFrom)
+	if from == "" {
+		from = strings.TrimSpace(h.cfg.SMTPUser)
+	}
+	if from == "" {
+		from = "no-reply@fledgeacademy.com"
+	}
+
+	subject := "Fledgeacademy — Password Reset Verification Code"
+	body := fmt.Sprintf(
+		"Hello,\r\n\r\nYour Fledgeacademy password reset verification code is: %s\r\n\r\nThis code will expire in 15 minutes.\r\nIf you did not request a password reset, you can safely ignore this email.\r\n",
+		code,
+	)
+	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"utf-8\"\r\n\r\n%s", from, toEmail, subject, body))
+
+	addr := fmt.Sprintf("%s:%s", h.cfg.SMTPHost, h.cfg.SMTPPort)
+	var auth smtp.Auth
+	if h.cfg.SMTPUser != "" && h.cfg.SMTPPass != "" {
+		auth = smtp.PlainAuth("", h.cfg.SMTPUser, h.cfg.SMTPPass, h.cfg.SMTPHost)
+	}
+	if err := smtp.SendMail(addr, auth, from, []string{toEmail}, msg); err != nil {
+		log.Printf("[ForgotPassword] SMTP send error for %s: %v", toEmail, err)
+		return false
+	}
+	return true
+}
+
+// ForgotPassword verifies the user's email exists in Supabase/MongoDB, stores a 6-digit
+// reset code (15m TTL), and sends the password reset email.
+// POST /api/v1/auth/forgot-password
+func (h *AuthHandler) ForgotPassword(c *gin.Context) {
+	if h.storage == nil || h.storage.Mongo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Database unavailable"})
+		return
+	}
+
+	var req struct {
+		Email string `json:"email" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Email address is required"})
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !strings.Contains(email, "@") {
+		email += "@gmail.com"
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+
+	var found bool
+	if h.storage.Supabase != nil {
+		if supaUser, err := h.storage.Supabase.GetUserByEmail(ctx, email); err == nil && supaUser != nil {
+			found = true
+		}
+	}
+	if !found {
+		var u models.User
+		if err := h.storage.Mongo.Collection("users").FindOne(ctx, bson.M{"email": email}).Decode(&u); err == nil {
+			found = true
+		}
+	}
+
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{
+			"success": false,
+			"message": "No account found with that email address",
+		})
+		return
+	}
+
+	code := generateSixDigitCode()
+	now := time.Now().UTC()
+	doc := passwordResetDoc{
+		ID:        primitive.NewObjectID(),
+		Email:     email,
+		Code:      code,
+		Used:      false,
+		ExpiresAt: now.Add(15 * time.Minute),
+		CreatedAt: now,
+	}
+
+	if _, err := h.storage.Mongo.Collection(passwordResetsColl).InsertOne(ctx, doc); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to generate password reset code"})
+		return
+	}
+
+	emailSent := h.sendResetEmail(email, code)
+	respMsg := "Password reset code sent to " + email
+	if !emailSent {
+		respMsg = "Reset code generated. Check your email or enter your verification code below."
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":    true,
+		"email":      email,
+		"email_sent": emailSent,
+		"message":    respMsg,
+	})
+}
+
+// ResetPassword validates the reset code and updates the user's password in both
+// MongoDB and Supabase public.auth_credentials.
+// POST /api/v1/auth/reset-password
+func (h *AuthHandler) ResetPassword(c *gin.Context) {
+	if h.storage == nil || h.storage.Mongo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Database unavailable"})
+		return
+	}
+
+	var req struct {
+		Email       string `json:"email" binding:"required"`
+		Code        string `json:"code" binding:"required"`
+		NewPassword string `json:"newPassword" binding:"required,min=6"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Valid email, verification code, and new password (min 6 characters) are required"})
+		return
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if !strings.Contains(email, "@") {
+		email += "@gmail.com"
+	}
+	code := strings.TrimSpace(req.Code)
+	now := time.Now().UTC()
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+	defer cancel()
+
+	resetsColl := h.storage.Mongo.Collection(passwordResetsColl)
+	var resetDoc passwordResetDoc
+	err := resetsColl.FindOne(
+		ctx,
+		bson.M{
+			"email":      email,
+			"code":       code,
+			"used":       false,
+			"expires_at": bson.M{"$gt": now},
+		},
+		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}}),
+	).Decode(&resetDoc)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "Invalid or expired verification code",
+		})
+		return
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to secure new password"})
+		return
+	}
+
+	// 1. Update password & clear lockout in MongoDB users
+	_, _ = h.storage.Mongo.Collection("users").UpdateOne(
+		ctx,
+		bson.M{"email": email},
+		bson.M{
+			"$set": bson.M{
+				"password":        string(newHash),
+				"status":          "active",
+				"is_locked":       false,
+				"failed_attempts": 0,
+				"locked_until":    nil,
+				"updated_at":      now,
+			},
+		},
+	)
+
+	// 2. Sync updated bcrypt password hash & unlock state to Supabase
+	if h.storage.Supabase != nil && h.storage.Supabase.Pool != nil {
+		_, _ = h.storage.Supabase.Pool.Exec(ctx, `
+			UPDATE public.auth_credentials
+			SET password_hash = $1, failed_attempts = 0, locked_until = NULL, status = 'active', updated_at = NOW()
+			WHERE email = $2
+		`, string(newHash), email)
+	}
+
+	// 3. Clear Redis lockout key if present
+	if h.storage.Redis != nil {
+		_ = h.storage.Redis.Del(ctx, "account:lockout:"+email).Err()
+	}
+
+	// 4. Mark reset code used
+	_, _ = resetsColl.UpdateByID(ctx, resetDoc.ID, bson.M{"$set": bson.M{"used": true}})
+
+	h.auditService.LogEvent(&models.AuditLog{
+		EventType: models.EventPasswordChanged,
+		Email:     email,
+		Severity:  models.SeverityInfo,
+		Details:   "Password reset via verification code",
+		Timestamp: now,
+	})
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Password reset successfully! You can now sign in with your new password.",
 	})
 }

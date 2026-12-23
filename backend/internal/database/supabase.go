@@ -8,6 +8,7 @@ import (
 
 	"courselms/backend/internal/models"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -157,6 +158,61 @@ func (s *SupabaseStorage) CheckResourceAccess(ctx context.Context, uid, resource
 		return false, err
 	}
 	return exists == 1, nil
+}
+
+// UpsertAuthUser stores or updates user credentials in Supabase public.auth_credentials
+// and generates a canonical UUID uid if the user does not already have one.
+func (s *SupabaseStorage) UpsertAuthUser(ctx context.Context, user *models.User) (string, error) {
+	if user.UID == "" {
+		user.UID = uuid.New().String()
+	}
+	status := user.Status
+	if status == "" {
+		status = "active"
+	}
+	role := user.Role
+	if role == "" {
+		role = "recorded"
+	}
+	name := user.Name
+	if name == "" {
+		name = "Learner"
+	}
+
+	query := `
+		INSERT INTO public.auth_credentials
+			(uid, email, password_hash, role, name, status, failed_attempts, locked_until, mfa_enabled, created_at, updated_at)
+		VALUES
+			($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
+		ON CONFLICT (email) DO UPDATE SET
+			uid = COALESCE(NULLIF(public.auth_credentials.uid, ''), EXCLUDED.uid),
+			password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE public.auth_credentials.password_hash END,
+			role = EXCLUDED.role,
+			name = EXCLUDED.name,
+			status = EXCLUDED.status,
+			mfa_enabled = EXCLUDED.mfa_enabled,
+			updated_at = NOW()
+		RETURNING uid
+	`
+	var assignedUID string
+	err := s.Pool.QueryRow(
+		ctx,
+		query,
+		user.UID,
+		user.Email,
+		user.Password,
+		role,
+		name,
+		status,
+		user.FailedAttempts,
+		user.LockedUntil,
+		user.MFAEnabled,
+	).Scan(&assignedUID)
+	if err != nil {
+		return user.UID, err
+	}
+	user.UID = assignedUID
+	return assignedUID, nil
 }
 
 func (s *SupabaseStorage) Close() {

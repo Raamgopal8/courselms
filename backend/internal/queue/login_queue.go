@@ -14,8 +14,10 @@ import (
 	"courselms/backend/internal/models"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -487,13 +489,52 @@ func (q *LoginQueue) processLogin(job *LoginJob) *models.LoginResult {
 		}
 	}
 
+	// 6. Supabase Primary Identity + UID Assignment -> MongoDB(uid) Sync
+	// Flow: user -> login -> supabase (store user & assign uid) -> mongodb(uid) -> dashboard
+	if q.storage.Supabase != nil && (!isSupabaseUser || user.UID == "") {
+		if assignedUID, supaErr := q.storage.Supabase.UpsertAuthUser(ctx, &user); supaErr == nil && assignedUID != "" {
+			user.UID = assignedUID
+		} else if supaErr != nil {
+			log.Printf("[AuthSync] Supabase upsert warning for %s: %v", user.Email, supaErr)
+		}
+	}
+
 	uidString := user.UID
 	if uidString == "" {
 		uidString = user.ID.Hex()
+		if uidString == "" || uidString == "000000000000000000000000" {
+			uidString = uuid.New().String()
+		}
+		user.UID = uidString
 	}
 	if user.Allocations == nil {
 		user.Allocations = []string{}
 	}
+
+	// Sync canonical Supabase UID and user profile into MongoDB users collection
+	syncFields := bson.M{
+		"uid":         uidString,
+		"email":       user.Email,
+		"name":        user.Name,
+		"role":        user.Role,
+		"status":      "active",
+		"is_locked":   false,
+		"mfa_enabled": user.MFAEnabled,
+		"allocations": user.Allocations,
+		"updated_at":  now,
+	}
+	if user.Password != "" {
+		syncFields["password"] = user.Password
+	}
+	_, _ = usersColl.UpdateOne(
+		ctx,
+		bson.M{"email": user.Email},
+		bson.M{
+			"$set":         syncFields,
+			"$setOnInsert": bson.M{"created_at": now},
+		},
+		options.Update().SetUpsert(true),
+	)
 
 	// Generate JWT Token with UID and Allocations
 	expirationTime := now.Add(24 * time.Hour)
