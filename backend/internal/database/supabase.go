@@ -185,7 +185,7 @@ func (s *SupabaseStorage) UpsertAuthUser(ctx context.Context, user *models.User)
 		VALUES
 			($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW())
 		ON CONFLICT (email) DO UPDATE SET
-			uid = COALESCE(NULLIF(public.auth_credentials.uid, ''), EXCLUDED.uid),
+			uid = COALESCE(public.auth_credentials.uid, EXCLUDED.uid),
 			password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE public.auth_credentials.password_hash END,
 			role = EXCLUDED.role,
 			name = EXCLUDED.name,

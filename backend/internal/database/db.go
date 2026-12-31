@@ -5,13 +5,10 @@ import (
 	"log"
 	"time"
 
-	"courselms/backend/internal/models"
-
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	"golang.org/x/crypto/bcrypt"
 )
 
 type Storage struct {
@@ -20,10 +17,11 @@ type Storage struct {
 	CourseProgress *mongo.Database
 	MaterialsDB    *mongo.Database
 	PracticeDB     *mongo.Database
-	LeaderDB       *mongo.Database
-	NotesDB        *mongo.Database
-	Redis          *redis.Client
-	Supabase       *SupabaseStorage
+	LeaderDB        *mongo.Database
+	NotesDB         *mongo.Database
+	Redis           *redis.Client
+	Supabase        *SupabaseStorage
+	CloudflareVideo *CloudflareVideoStorage
 }
 
 func connectOptionalMongoCluster(uri, dbName, label string, fallback *mongo.Database) *mongo.Database {
@@ -199,69 +197,7 @@ func SeedDefaultUsers(db *mongo.Database) {
 		return
 	}
 
-	// Ensure parent@gmail.com exists
-	var existingParent models.User
-	if err := usersColl.FindOne(ctx, bson.M{"email": "parent@gmail.com"}).Decode(&existingParent); err == mongo.ErrNoDocuments {
-		if hashed, hashErr := bcrypt.GenerateFromPassword([]byte("parent123"), bcrypt.DefaultCost); hashErr == nil {
-			parentDoc := models.User{
-				Email:          "parent@gmail.com",
-				Password:       string(hashed),
-				Role:           "parent",
-				Name:           "Parent",
-				Status:         "active",
-				FailedAttempts: 0,
-				CreatedAt:      time.Now(),
-				UpdatedAt:      time.Now(),
-			}
-			if _, insErr := usersColl.InsertOne(ctx, parentDoc); insErr != nil {
-				log.Printf("[MongoDB] Failed to seed parent@gmail.com: %v", insErr)
-			} else {
-				log.Printf("[MongoDB] Seeded user parent@gmail.com (role: parent)")
-			}
-		}
-	}
-
-	if count > 0 {
-		log.Printf("[MongoDB] Users collection ready (%d users).", count)
-		return
-	}
-
-	log.Println("[MongoDB] Seeding initial LMS cohort user accounts...")
-
-	defaultUsers := []struct {
-		Email    string
-		Password string
-		Role     string
-		Name     string
-	}{
-		{Email: "user2@gmail.com", Password: "789", Role: "recorded", Name: "Alex"},
-	}
-
-	for _, u := range defaultUsers {
-		hashed, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
-		if err != nil {
-			log.Printf("[MongoDB] Error hashing password for %s: %v", u.Email, err)
-			continue
-		}
-
-		userDoc := models.User{
-			Email:          u.Email,
-			Password:       string(hashed),
-			Role:           u.Role,
-			Name:           u.Name,
-			Status:         "active",
-			FailedAttempts: 0,
-			CreatedAt:      time.Now(),
-			UpdatedAt:      time.Now(),
-		}
-
-		_, err = usersColl.InsertOne(ctx, userDoc)
-		if err != nil {
-			log.Printf("[MongoDB] Failed to seed user %s: %v", u.Email, err)
-		} else {
-			log.Printf("[MongoDB] Seeded user %s (role: %s)", u.Email, u.Role)
-		}
-	}
+	log.Printf("[MongoDB] Users collection ready (%d users).", count)
 }
 
 // SeedCourseLicenses seeds course license, modules, activities, benefits, and locked roadmaps into CourseDataDB

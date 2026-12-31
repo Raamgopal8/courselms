@@ -584,6 +584,7 @@ func (q *LoginQueue) processLogin(job *LoginJob) *models.LoginResult {
 	dashboardRoutes := map[string]string{
 		"recorded": "/recorded/dashboard5ak3",
 		"parent":   "/parent/parentdashboard",
+		"tutor":    "/tutor/tutordashboard",
 	}
 
 	redirectTo := dashboardRoutes[user.Role]

@@ -106,6 +106,22 @@ func (h *FriendHandler) ensureIndexes() {
 	})
 }
 
+var excludedFriendRoles = []string{"parent", "admin", "superadmin", "tutor"}
+
+func isRestrictedFriendRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "parent", "admin", "superadmin", "tutor":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRestrictedRoleQuery(q string) bool {
+	lower := strings.ToLower(strings.TrimSpace(q))
+	return lower == "admin" || lower == "superadmin" || lower == "tutor"
+}
+
 func (h *FriendHandler) resolveUID(c *gin.Context) (string, bool) {
 	uidVal, _ := c.Get("uid")
 	uid, _ := uidVal.(string)
@@ -135,7 +151,7 @@ func (h *FriendHandler) SearchByEmail(c *gin.Context) {
 	}
 
 	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
-	if len(q) < 2 {
+	if len(q) < 2 || isRestrictedRoleQuery(q) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"results": []FriendSearchResult{},
@@ -148,7 +164,7 @@ func (h *FriendHandler) SearchByEmail(c *gin.Context) {
 
 	filter := bson.M{
 		"status": "active",
-		"role":   bson.M{"$ne": "parent"},
+		"role":   bson.M{"$nin": excludedFriendRoles},
 		"email":  primitive.Regex{Pattern: regexp.QuoteMeta(q), Options: "i"},
 	}
 	if oid, err := primitive.ObjectIDFromHex(uid); err == nil {
@@ -173,6 +189,9 @@ func (h *FriendHandler) SearchByEmail(c *gin.Context) {
 	for cursor.Next(ctx) {
 		var u models.User
 		if err := cursor.Decode(&u); err != nil {
+			continue
+		}
+		if isRestrictedFriendRole(u.Role) {
 			continue
 		}
 		targetUID := u.ID.Hex()
@@ -280,7 +299,7 @@ func (h *FriendHandler) AddFriend(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 	defer cancel()
 
-	userFilter := bson.M{"status": "active", "role": bson.M{"$ne": "parent"}}
+	userFilter := bson.M{"status": "active", "role": bson.M{"$nin": excludedFriendRoles}}
 	if email != "" {
 		userFilter["email"] = email
 	} else if oid, err := primitive.ObjectIDFromHex(targetUID); err == nil {
@@ -288,16 +307,16 @@ func (h *FriendHandler) AddFriend(c *gin.Context) {
 	} else {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success": false,
-			"message": "User not found",
+			"message": "No user found",
 		})
 		return
 	}
 
 	var target models.User
-	if err := h.storage.Mongo.Collection("users").FindOne(ctx, userFilter).Decode(&target); err != nil {
+	if err := h.storage.Mongo.Collection("users").FindOne(ctx, userFilter).Decode(&target); err != nil || isRestrictedFriendRole(target.Role) {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success": false,
-			"message": "User email not found in database",
+			"message": "No user found",
 		})
 		return
 	}

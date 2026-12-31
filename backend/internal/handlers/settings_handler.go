@@ -191,3 +191,174 @@ func (h *SettingsHandler) UpdateSettings(c *gin.Context) {
 		"settings": current,
 	})
 }
+
+const tutorProfilesColl = "tutor_profiles"
+
+type TutorAccountInfoDoc struct {
+	UserUID        string    `json:"user_uid" bson:"user_uid"`
+	Name           string    `json:"name" bson:"name"`
+	Email          string    `json:"email" bson:"email"`
+	Phone          string    `json:"phone" bson:"phone"`
+	Specialization string    `json:"specialization" bson:"specialization"`
+	Qualification  string    `json:"qualification" bson:"qualification"`
+	Bio            string    `json:"bio" bson:"bio"`
+	AvatarURL      string    `json:"avatar_url" bson:"avatar_url"`
+	UpdatedAt      time.Time `json:"updated_at" bson:"updated_at"`
+}
+
+func (h *SettingsHandler) resolveTutorIdentity(c *gin.Context) (string, string, bool) {
+	roleVal, _ := c.Get("userRole")
+	role, _ := roleVal.(string)
+	if !strings.EqualFold(strings.TrimSpace(role), "tutor") {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "Tutor access required"})
+		return "", "", false
+	}
+	uid, ok := h.resolveUID(c)
+	if !ok {
+		return "", "", false
+	}
+	emailVal, _ := c.Get("userEmail")
+	email, _ := emailVal.(string)
+	return uid, strings.ToLower(strings.TrimSpace(email)), true
+}
+
+// GetTutorAccountInfo returns the authenticated tutor's account info.
+// GET /api/v1/tutor/account
+func (h *SettingsHandler) GetTutorAccountInfo(c *gin.Context) {
+	uid, email, ok := h.resolveTutorIdentity(c)
+	if !ok {
+		return
+	}
+	if h.storage == nil || h.storage.Mongo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Database unavailable"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	defer cancel()
+
+	var user models.User
+	_ = h.storage.Mongo.Collection("users").FindOne(ctx, bson.M{"$or": []bson.M{{"uid": uid}, {"email": email}}}).Decode(&user)
+
+	var profile TutorAccountInfoDoc
+	err := h.storage.Mongo.Collection(tutorProfilesColl).FindOne(ctx, bson.M{"user_uid": uid}).Decode(&profile)
+	hasProfile := err == nil
+
+	if !hasProfile {
+		profile = TutorAccountInfoDoc{
+			UserUID: uid,
+			Name:    user.Name,
+			Email:   user.Email,
+		}
+	} else {
+		if strings.TrimSpace(profile.Name) == "" {
+			profile.Name = user.Name
+		}
+		if strings.TrimSpace(profile.Email) == "" {
+			profile.Email = user.Email
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":     true,
+		"has_profile": hasProfile,
+		"account":     profile,
+	})
+}
+
+// UpsertTutorAccountInfo creates (POST) or edits (PUT) the tutor's account info in MongoDB.
+func (h *SettingsHandler) UpsertTutorAccountInfo(c *gin.Context) {
+	uid, email, ok := h.resolveTutorIdentity(c)
+	if !ok {
+		return
+	}
+	if h.storage == nil || h.storage.Mongo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Database unavailable"})
+		return
+	}
+
+	var req struct {
+		Name           string `json:"name"`
+		Phone          string `json:"phone"`
+		Specialization string `json:"specialization"`
+		Qualification  string `json:"qualification"`
+		Bio            string `json:"bio"`
+		AvatarURL      string `json:"avatar_url"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid account payload"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	defer cancel()
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Full name is required"})
+		return
+	}
+
+	doc := TutorAccountInfoDoc{
+		UserUID:        uid,
+		Name:           name,
+		Email:          email,
+		Phone:          strings.TrimSpace(req.Phone),
+		Specialization: strings.TrimSpace(req.Specialization),
+		Qualification:  strings.TrimSpace(req.Qualification),
+		Bio:            strings.TrimSpace(req.Bio),
+		AvatarURL:      strings.TrimSpace(req.AvatarURL),
+		UpdatedAt:      time.Now().UTC(),
+	}
+
+	_, err := h.storage.Mongo.Collection(tutorProfilesColl).UpdateOne(
+		ctx,
+		bson.M{"user_uid": uid},
+		bson.M{"$set": doc},
+		options.Update().SetUpsert(true),
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to save tutor account info"})
+		return
+	}
+
+	_, _ = h.storage.Mongo.Collection("users").UpdateOne(
+		ctx,
+		bson.M{"$or": []bson.M{{"uid": uid}, {"email": email}}},
+		bson.M{"$set": bson.M{"name": name, "updated_at": time.Now().UTC()}},
+	)
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":     true,
+		"has_profile": true,
+		"account":     doc,
+	})
+}
+
+// DeleteTutorAccountInfo deletes the tutor's extended account info profile from MongoDB.
+// DELETE /api/v1/tutor/account
+func (h *SettingsHandler) DeleteTutorAccountInfo(c *gin.Context) {
+	uid, _, ok := h.resolveTutorIdentity(c)
+	if !ok {
+		return
+	}
+	if h.storage == nil || h.storage.Mongo == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "Database unavailable"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	defer cancel()
+
+	_, err := h.storage.Mongo.Collection(tutorProfilesColl).DeleteOne(ctx, bson.M{"user_uid": uid})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to delete tutor account info"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success":     true,
+		"has_profile": false,
+		"message":     "Tutor account info deleted",
+	})
+}

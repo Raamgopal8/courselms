@@ -50,9 +50,15 @@
       return;
     }
 
+    var normalizedRole = (role || "").trim().toLowerCase();
     var path = window.location.pathname || "";
     var isParentRoute = path.indexOf("/parent") === 0;
-    var roleAllowed = isParentRoute ? role === "parent" : role === "recorded";
+    var isTutorRoute = path.indexOf("/tutor") === 0;
+    var roleAllowed = isParentRoute
+      ? normalizedRole === "parent"
+      : isTutorRoute
+      ? normalizedRole === "tutor"
+      : normalizedRole === "recorded";
 
     if (!token || !roleAllowed || !isTokenFormatValid(token)) {
       clearAuthAndRedirect404();
@@ -60,7 +66,12 @@
     }
 
     // Asynchronous backend verification against /api/v1/auth/me
-    var apiBase = window.__API_BASE_URL__ || "http://localhost:8080";
+    var isLocalHost =
+      window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1";
+    var apiBase =
+      window.__API_BASE_URL__ ||
+      (isLocalHost ? "http://localhost:8080" : "https://backend-wa0s.onrender.com");
     fetch(apiBase + "/api/v1/auth/me", {
       method: "GET",
       headers: {

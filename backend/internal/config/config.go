@@ -37,6 +37,13 @@ type Config struct {
 	SMTPPass                  string
 	SMTPFrom                  string
 	WeeklyReportIntervalHours int
+	CloudflareAccountID          string
+	CloudflareR2Bucket           string
+	CloudflareR2AccessKeyID      string
+	CloudflareR2SecretAccessKey  string
+	CloudflareR2Endpoint         string
+	CloudflarePublicVideoBaseURL string
+	CloudflareStreamAPIToken     string
 }
 
 func LoadConfig() *Config {
@@ -103,6 +110,17 @@ func LoadConfig() *Config {
 		weeklyHours = 168
 	}
 
+	cfAccountID := getEnv("CLOUDFLARE_ACCOUNT_ID", "")
+	cfBucket := getEnv("CLOUDFLARE_R2_BUCKET", "")
+	cfAccessKey := getEnv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
+	cfSecretKey := getEnv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
+	cfEndpoint := getEnv("CLOUDFLARE_R2_ENDPOINT", "")
+	if cfEndpoint == "" && cfAccountID != "" {
+		cfEndpoint = "https://" + cfAccountID + ".r2.cloudflarestorage.com"
+	}
+	cfPublicBase := getEnv("CLOUDFLARE_PUBLIC_VIDEO_BASE_URL", "")
+	cfStreamToken := getEnv("CLOUDFLARE_STREAM_API_TOKEN", "")
+
 	return &Config{
 		Port:                   port,
 		Env:                    env,
@@ -133,6 +151,13 @@ func LoadConfig() *Config {
 		SMTPPass:                  smtpPass,
 		SMTPFrom:                  smtpFrom,
 		WeeklyReportIntervalHours: weeklyHours,
+		CloudflareAccountID:          cfAccountID,
+		CloudflareR2Bucket:           cfBucket,
+		CloudflareR2AccessKeyID:      cfAccessKey,
+		CloudflareR2SecretAccessKey:  cfSecretKey,
+		CloudflareR2Endpoint:         cfEndpoint,
+		CloudflarePublicVideoBaseURL: cfPublicBase,
+		CloudflareStreamAPIToken:     cfStreamToken,
 	}
 }
 

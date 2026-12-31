@@ -50,6 +50,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("[Fatal] Failed to initialize databases: %v", err)
 	}
+	storage.CloudflareVideo = database.NewCloudflareVideoStorage(
+		cfg.CloudflareAccountID,
+		cfg.CloudflareR2Bucket,
+		cfg.CloudflareR2AccessKeyID,
+		cfg.CloudflareR2SecretAccessKey,
+		cfg.CloudflareR2Endpoint,
+		cfg.CloudflarePublicVideoBaseURL,
+		cfg.CloudflareStreamAPIToken,
+	)
 
 	// 2. Initialize Asynchronous High-Throughput Audit Service (Buffer: 5000 events)
 	auditService := audit.NewAuditService(storage, 5000)
@@ -144,6 +153,43 @@ func main() {
 			coursesGroup.GET("/unlock-status", courseHandler.GetCourseUnlockStatus)
 			coursesGroup.POST("/quiz-grade", courseHandler.SubmitChapterQuizGrade)
 			coursesGroup.GET("/:id", courseHandler.GetCourse)
+		}
+
+		// Tutor-only Published Courses & Rounded Purchase Counts
+		v1.GET("/tutor/create-status", courseHandler.GetTutorCreateStatus)
+		v1.POST("/tutor/create-status", courseHandler.SetTutorCreateStatus)
+		v1.POST("/admin/tutor/create/status", courseHandler.SetTutorCreateStatus)
+
+		// Admin-only Course Approval, Publish & Removal Routes (fledgemaster)
+		v1.GET("/admin/courses/pending", courseHandler.AdminListPendingCourses)
+		v1.POST("/admin/courses/:id/publish", courseHandler.AdminPublishCourse)
+		v1.POST("/admin/courses/:id/approve-edits", courseHandler.AdminApproveCourseEdits)
+		v1.POST("/admin/courses/:id/reject-edits", courseHandler.AdminRejectCourseEdits)
+		v1.DELETE("/admin/courses/:id", courseHandler.AdminDeleteCourse)
+
+		v1.GET("/media/videos/:filename", courseHandler.ServeLocalMediaVideo)
+
+		tutorGroup := v1.Group("/tutor")
+		tutorGroup.Use(middleware.AuthRequired(cfg.JWTSecret))
+		{
+			tutorGroup.GET("/courses", courseHandler.GetTutorCourses)
+			tutorGroup.POST("/courses", courseHandler.CreateTutorCourse)
+			tutorGroup.POST("/courses/draft", courseHandler.CreateTutorCourseDraft)
+			tutorGroup.GET("/courses/:id", courseHandler.GetTutorCourseDetail)
+			tutorGroup.PUT("/courses/:id", courseHandler.UpdateTutorCourseMetadata)
+			tutorGroup.POST("/courses/:id/submit", courseHandler.SubmitTutorCourseForApproval)
+			tutorGroup.POST("/courses/:id/modules", courseHandler.CreateTutorModule)
+			tutorGroup.PUT("/courses/:id/modules/:moduleId", courseHandler.UpdateTutorModule)
+			tutorGroup.DELETE("/courses/:id/modules/:moduleId", courseHandler.DeleteTutorModule)
+			tutorGroup.POST("/courses/:id/modules/:moduleId/video", courseHandler.UploadTutorModuleVideo)
+			tutorGroup.GET("/resources", courseHandler.GetTutorResources)
+			tutorGroup.POST("/resources", courseHandler.CreateTutorResource)
+			tutorGroup.PUT("/resources/:id", courseHandler.UpdateTutorResource)
+			tutorGroup.DELETE("/resources/:id", courseHandler.DeleteTutorResource)
+			tutorGroup.GET("/account", settingsHandler.GetTutorAccountInfo)
+			tutorGroup.POST("/account", settingsHandler.UpsertTutorAccountInfo)
+			tutorGroup.PUT("/account", settingsHandler.UpsertTutorAccountInfo)
+			tutorGroup.DELETE("/account", settingsHandler.DeleteTutorAccountInfo)
 		}
 
 		// Assessment Attempt & Server Cooldown Timer Routes
